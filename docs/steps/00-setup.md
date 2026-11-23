@@ -7,7 +7,7 @@ An agent harness is a normal program that talks to a model over HTTP. Before wri
 ## What got installed
 
 - **Ollama.** It runs open models locally and serves them on `http://localhost:11434`. Under `/v1` it speaks the same chat format as OpenAI's API. That's why the harness can use the `openai` Python package as its HTTP client.
-- **qwen3:8b.** An 8-billion-parameter open model that can call tools. It takes about 5 GB of your 8 GB of video memory.
+- **qwen3:8b.** An 8-billion-parameter open model that can call tools. It takes about 5 GB of memory.
 - **The `uv` project.** `pyproject.toml` lists two packages: `openai` (HTTP client) and `pytest` (tests, dev only).
 
 ## The context window setting
@@ -29,4 +29,4 @@ ollama ps                         # PROCESSOR should say 100% GPU
 uv run pytest -v                  # 2 tests pass
 ```
 
-If `ollama ps` shows a CPU/GPU split, the model doesn't fit fully in video memory. Lower the context to 4096 and restart Ollama.
+If `ollama ps` shows a CPU/GPU split, the model doesn't fit fully on the GPU. Lower the context to 4096 and restart Ollama.

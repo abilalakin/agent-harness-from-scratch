@@ -21,7 +21,7 @@ Practice topics come from real work: ERP data migrations, searching big company 
 
 - Production quality, speed, or scale.
 - Using an agent framework (LangChain, Claude Agent SDK, etc.). The point is to write the loop ourselves.
-- Paid or hosted models. Everything runs on the user's laptop.
+- Paid or hosted models. Everything runs locally.
 
 ## Anti-goals
 
@@ -37,13 +37,13 @@ These would make the project a failure even if the code works:
 Decided together:
 
 - **Language:** Python.
-- **Model:** an open model run locally with Ollama. The default is Qwen3 8B. It fits the laptop's RTX 5060 (8 GB video memory).
+- **Model:** an open model run locally with Ollama. The default is Qwen3 8B, small enough to run locally with room for context.
 - **Model API:** the OpenAI-style chat format that Ollama serves. Switching to another local or hosted model only changes the URL and model name in settings.
 - **Interface:** a terminal chat program for steps 1 to 8. A web page for step 9.
 - **Web page:** React for the page, FastAPI for the backend.
 - **Diagram:** a Mermaid diagram in `docs/architecture.md`, updated in the same change as the code at every step.
 - **MCP:** both sides. We write our own MCP server and make the harness an MCP client.
-- **Sandboxing:** limits on file and database tools from step 3. Code the model writes runs in a throwaway bubblewrap (`bwrap`) sandbox from step 7. Lighter than a container: no daemon, no image, starts in milliseconds, and Fedora ships it.
+- **Sandboxing:** limits on file and database tools from step 3. Code the model writes runs in a throwaway bubblewrap (`bwrap`) sandbox from step 7. Lighter than a container: no daemon, no image, starts in milliseconds.
 - **Human in the loop:** the agent pauses and asks a person when a computed score is below a threshold, or before any write. The person approves, rejects, or edits on a web page.
 - **Evals and benchmarking (added 2026-11-12):** our own task set over the practice data, with checkers for answers and for what the agent did (trajectories). Run N times, scored, written to a markdown report. Every step after it reports its numbers.
 - **Workflows, not only agents:** the migration is a pipeline where code does the steps and the model is called only where judgment is needed. Structured output (JSON that matches a schema, validated, retried) is how the model's part is kept honest.
@@ -113,8 +113,8 @@ Each step ends with: code that runs, passing tests, an updated diagram, and a st
 
 ## Assumptions
 
-- The laptop runs Fedora with working NVIDIA drivers (checked: RTX 5060, 8 GB video memory, 14 GB RAM).
-- Python 3.12 or newer. Node.js for the React page in step 9. `bwrap` for step 7 (checked: bubblewrap 0.12.0 is installed).
+- Ollama is installed and can run an 8B model locally.
+- Python 3.12 or newer. Node.js for the React page in step 9. `bwrap` (bubblewrap, Linux) for step 7.
 - The harness only reads data in steps 0 to 8. Writes start in step 9, always behind approval.
 
 ## Known risks

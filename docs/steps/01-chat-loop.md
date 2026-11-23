@@ -33,5 +33,5 @@ uv run harness
 
 - Say "my name is Bilal", then ask "what is my name?". It remembers.
 - Type `/reset`, then ask again. It doesn't. You cleared the list.
-- Stop Ollama (`sudo systemctl stop ollama`), ask something, and see the hint. Start it again with `sudo systemctl start ollama`.
+- Stop Ollama (for example `sudo systemctl stop ollama` on Linux, or quit the Ollama app on macOS), ask something, and see the hint. Start it again afterwards.
 - Want to see the list? Add `print(self.messages)` at the end of `Agent.ask` and run again.

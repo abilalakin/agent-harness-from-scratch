@@ -84,7 +84,7 @@ sudo systemctl restart ollama
 ollama pull qwen3:8b
 ```
 
-8192 tokens fits the model plus its cache in 8 GB of video memory. Step 5 deals with running out of it.
+8192 tokens fits the model plus its cache comfortably in memory. Step 5 deals with running out of it.
 
 - [ ] **Step 2: Check the model runs on the GPU**
 
