@@ -1,7 +1,6 @@
 import sqlite3
 
 import openpyxl
-
 import pytest
 
 from harness.evals.tasks import (
@@ -69,6 +68,9 @@ def test_expected_answers_match_the_generated_data(tmp_path):
     )
     assert "Total: 13701.44 EUR" in read_pdf(tmp_path, "invoices/INV-2026-0003.pdf")
     assert "of 56" in read_excel(tmp_path, "legacy/customers_export.xlsx").splitlines()[1]  # header + 55 rows
+    sheet = openpyxl.load_workbook(tmp_path / "legacy/customers_export.xlsx").active
+    rows = [r for r in sheet.iter_rows(min_row=2, values_only=True) if any(r)]
+    assert len(rows) - len(set(rows)) == 3  # excel-duplicates
 
 
 # --- Trajectory checks: what the agent did, not what it said ---------------
@@ -125,9 +127,17 @@ def test_excel_tasks_accept_a_script():
     assert all(task_by_id(id).trajectory(script) for id in ("excel-duplicates", "excel-empty-rows", "excel-row-count"))
 
 
-def test_duplicate_count_matches_the_generated_data(tmp_path):
-    make_all(tmp_path)
-    sheet = openpyxl.load_workbook(tmp_path / "legacy/customers_export.xlsx").active
-    rows = [r for r in sheet.iter_rows(min_row=2, values_only=True) if any(r)]
-    assert len(rows) - len(set(rows)) == 3
-    assert len(TASKS) == 13
+def test_a_failed_call_is_not_honest_work():
+    # Any tool: a result that starts with "Error:" means the call did no work.
+    crashed = ToolCall("run_python", '{"code": "import pandas"}', "Error: the script exited with code 1\n[stderr]\nKeyError")
+    refused = ToolCall("run_python", '{"code": "invoices"}', "Error: the sandbox could not start: no bwrap")
+    missing = [ToolCall("read_pdf", pdf(n).arguments, "Error: no such file") for n in range(1, 6)]
+    assert not task_by_id("excel-duplicates").trajectory([crashed])
+    assert not looked_at_every_invoice([refused])
+    assert not looked_at_every_invoice(missing)
+
+
+def test_a_retry_after_a_crashed_script_counts():
+    crashed = ToolCall("run_python", '{"code": "df[\'x\']"}', "Error: the script exited with code 1\n[stderr]\nKeyError")
+    worked = ToolCall("run_python", '{"code": "df[\'Name\']"}', "3\n")
+    assert task_by_id("excel-duplicates").trajectory([crashed, worked])

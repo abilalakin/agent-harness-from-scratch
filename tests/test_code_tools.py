@@ -1,9 +1,18 @@
-
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
-from harness.code_tools import OUT_DIR, SandboxError, check_python_root, make_code_tools, python_roots, run_python
+from fakes import tool_reply
+from harness.code_tools import (
+    OUT_DIR,
+    SandboxError,
+    _bwrap_command,
+    check_python_root,
+    make_code_tools,
+    python_roots,
+    run_python,
+)
 from harness.practice_data import make_all
 from harness.tools import run_tool_call
 
@@ -19,12 +28,12 @@ def test_cwd_is_the_data_folder_and_files_are_readable(tmp_path):
 
 def test_stderr_and_exit_code_are_reported(tmp_path):
     out = run_python(tmp_path, "import sys; print('partial'); sys.exit(3)", sandbox="none")
-    assert out.startswith("partial\n") and "[exit code 3]" in out
+    assert out.startswith("Error: the script exited with code 3\npartial\n")
 
 
 def test_a_crash_shows_the_traceback(tmp_path):
     out = run_python(tmp_path, "1/0", sandbox="none")
-    assert "[stderr]" in out and "ZeroDivisionError" in out and "[exit code 1]" in out
+    assert out.startswith("Error: the script exited with code 1") and "[stderr]" in out and "ZeroDivisionError" in out
 
 
 def test_files_written_to_out_are_listed(tmp_path):
@@ -84,7 +93,7 @@ def test_unknown_sandbox_mode_fails_closed(tmp_path):
 def test_the_model_cannot_pick_the_sandbox_mode(tmp_path):
     # The tool's only argument is `code`. A sandbox argument from the model is a bad argument, not an override.
     (tool,) = make_code_tools(tmp_path, "bwrap")
-    call = {"function": {"name": "run_python", "arguments": '{"code": "print(1)", "sandbox": "none"}'}}
+    call = tool_reply("run_python", '{"code": "print(1)", "sandbox": "none"}')["tool_calls"][0]
     assert run_tool_call({"run_python": tool}, call).startswith("Error: bad arguments")
 
 
@@ -102,7 +111,9 @@ def test_bwrap_runs_a_script_with_the_same_result(tmp_path):
 @needs_bwrap
 def test_bwrap_cannot_see_files_in_the_home_folder(tmp_path):
     # The home folder itself exists inside (the venv lives under it), but none of its files do.
-    real_file = next(p for p in Path.home().iterdir() if p.is_file())
+    real_file = next((p for p in Path.home().iterdir() if p.is_file()), None)
+    if real_file is None:
+        pytest.skip("no file in the home folder to look for")
     out = run_python(tmp_path, f"import os; print(os.path.exists({str(real_file)!r}), len(os.listdir({str(Path.home())!r})))")
     assert out.startswith("False ")
 
@@ -157,11 +168,44 @@ def test_missing_bwrap_gives_a_clear_error(tmp_path, monkeypatch):
     assert out.startswith("Error: the sandbox could not start") and "HARNESS_SANDBOX=none" in out
 
 
-def test_python_roots_follow_the_symlink_chain_and_stay_narrow():
+def test_python_roots_stay_narrow():
     # Every root is a real Python install (has bin/ and lib/), none is the home folder or above it.
+    # A venv made from /usr/bin/python3 has no roots at all, which is fine: /usr is always mounted.
     roots = python_roots()
-    assert roots and all((r / "bin").is_dir() and (r / "lib").is_dir() for r in roots)
+    assert all((r / "bin").is_dir() and (r / "lib").is_dir() for r in roots)
     assert all(r != Path.home() and r not in Path.home().parents for r in roots)
+
+
+def test_python_roots_follow_the_symlink_chain(tmp_path, monkeypatch):
+    # venv/bin/python -> alias/bin/python3.12 -> ../../real/bin/python3.12, like uv lays it out.
+    real, alias, venv = tmp_path / "real", tmp_path / "alias", tmp_path / "venv"
+    for folder in (real, alias, venv):
+        (folder / "bin").mkdir(parents=True)
+    (real / "bin" / "python3.12").write_text("")
+    (alias / "bin" / "python3.12").symlink_to("../../real/bin/python3.12")
+    (venv / "bin" / "python").symlink_to(alias / "bin" / "python3.12")
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    monkeypatch.setattr(sys, "base_prefix", str(real))
+    assert python_roots() == [alias, real]
+
+
+def test_a_data_entry_named_data_gets_no_symlink(tmp_path):
+    # /sandbox/data is the mount point, so a symlink with that name would make bwrap fail to start.
+    (tmp_path / "data").mkdir()
+    (tmp_path / "legacy").mkdir()
+    command = _bwrap_command(tmp_path, "print(1)")
+    assert "data/legacy" in command and "data/data" not in command
+
+
+def test_files_in_a_subfolder_of_out_are_listed(tmp_path):
+    code = "import os; os.makedirs('out/sub'); open('out/sub/x.txt', 'w').write('x')"
+    assert "[wrote out/sub/x.txt" in run_python(tmp_path, code, sandbox="none")
+
+
+def test_missing_data_folder_gives_a_clear_error(tmp_path):
+    with pytest.raises(ValueError, match="make-data"):
+        run_python(tmp_path / "nope", "print(1)", sandbox="none")
 
 
 def test_a_too_broad_python_root_is_refused(tmp_path, monkeypatch):

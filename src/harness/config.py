@@ -5,8 +5,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-SANDBOXES = ("bwrap", "none", "off")
-
 
 @dataclass(frozen=True)
 class Settings:
@@ -45,7 +43,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     if sql_via not in ("builtin", "mcp"):
         raise ValueError(f"HARNESS_SQL_VIA must be builtin or mcp, not {sql_via!r}")
     sandbox = env.get("HARNESS_SANDBOX", default.sandbox)
-    if sandbox not in SANDBOXES:
+    if sandbox not in ("bwrap", "none", "off"):
         raise ValueError(f"HARNESS_SANDBOX must be bwrap, none or off, not {sandbox!r}")
     return Settings(
         base_url=env.get("HARNESS_BASE_URL", default.base_url),

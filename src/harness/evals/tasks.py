@@ -56,9 +56,12 @@ def all_of(*checks: Check) -> Check:
 
 
 def called(name: str, *needles: str) -> TrajectoryCheck:
-    """Some call to `name` has every needle in its arguments. No needles: any call to `name`."""
+    """Some call to `name` has every needle in its arguments and did not fail. No needles: any call to `name`."""
     return lambda calls: any(
-        c.name == name and all(n.lower() in c.arguments.lower() for n in needles) for c in calls
+        c.name == name
+        and not c.result.startswith("Error:")  # a failed call is not work done
+        and all(n.lower() in c.arguments.lower() for n in needles)
+        for c in calls
     )
 
 

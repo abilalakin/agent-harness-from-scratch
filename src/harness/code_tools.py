@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from harness.file_tools import MISSING_DATA_HINT, size_kb
 from harness.tools import MAX_TOOL_OUTPUT, Tool, cap_output
 
 TIMEOUT_SECONDS = 30
@@ -18,7 +19,7 @@ MEMORY_LIMIT_BYTES = 1024**3  # 1 GiB
 OUT_DIR = "out"  # inside the data folder, so the file tools can read the results
 BWRAP = "bwrap"
 
-# One thread for the math libraries. With more, pandas does not even import under the memory limit.
+# Pandas only imports under the memory limit with one math thread.
 _THREAD_CAPS = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 
 
@@ -32,29 +33,30 @@ def python_roots() -> list[Path]:
     A venv's python is a symlink, often into an alias folder that is itself a link to the real
     install. Each install root on that chain is mounted read-only, and nothing wider.
     """
-    venv, usr = Path(sys.prefix), Path("/usr")
-    roots: list[Path] = []
+    candidates = []
     path = Path(sys.executable)
     seen = set()
     while path.is_symlink() and path not in seen:
         seen.add(path)
         target = path.readlink()
-        path = target if target.is_absolute() else path.parent / target
-        root = path.parent.parent  # <root>/bin/pythonX.Y
+        path = Path(os.path.normpath(target if target.is_absolute() else path.parent / target))
+        candidates.append(path.parent.parent)  # <root>/bin/pythonX.Y
+    candidates.append(Path(sys.base_prefix))
+    # The venv and /usr are mounted anyway, so only installs outside both count.
+    venv, usr = Path(sys.prefix), Path("/usr")
+    roots: list[Path] = []
+    for root in candidates:
         if root not in (venv, usr) and venv not in root.parents and usr not in root.parents and root not in roots:
             roots.append(root)
-    base = Path(sys.base_prefix)
-    if base not in roots and base != usr and usr not in base.parents:
-        roots.append(base)
     return roots
 
 
 def check_python_root(root: Path, data: Path) -> None:
     """Only a folder that is a Python install may be mounted, and never one above the home or data folder."""
     home = Path.home()
-    if root in (Path("/"), Path("/home"), home) or root in home.parents or root in data.parents:
+    if root == home or root in home.parents or root in data.parents:
         raise SandboxError(f"refusing to mount {root} into the sandbox")
-    if not any(p.name.startswith("python") and (p / "os.py").is_file() for p in (root / "lib").glob("python*")):
+    if not any((p / "os.py").is_file() for p in (root / "lib").glob("python*")):
         raise SandboxError(f"{root} is not a Python install (no lib/pythonX.Y/os.py)")
 
 
@@ -63,21 +65,20 @@ def _limit_memory() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
 
 
-def _plain_command(data_dir: Path, code: str) -> list[str]:
+def _plain_command(code: str) -> list[str]:
     # -I: no PYTHONPATH, no user site-packages, no imports from the current folder.
     return [sys.executable, "-I", "-c", code]
 
 
 def _bwrap_command(data_dir: Path, code: str) -> list[str]:
     """The same Python call, inside a bubblewrap sandbox. See docs/steps/07-sandbox.md for each flag."""
-    python = Path(sys.executable)
-    venv = Path(sys.prefix)
     data = data_dir.resolve()
     roots = python_roots()
     for root in roots:
         check_python_root(root, data)
-    # A symlink per data entry, so both legacy/x.xlsx and data/legacy/x.xlsx work. Models write both.
-    links = [arg for entry in data.iterdir() for arg in ("--symlink", f"data/{entry.name}", f"/sandbox/{entry.name}")]
+    # A symlink per data entry, because models write both legacy/x.xlsx and data/legacy/x.xlsx.
+    entries = [e.name for e in data.iterdir() if e.name != "data"]  # /sandbox/data is the mount itself
+    links = [arg for name in entries for arg in ("--symlink", f"data/{name}", f"/sandbox/{name}")]
     return [
         BWRAP,
         "--ro-bind", "/usr", "/usr",
@@ -88,7 +89,7 @@ def _bwrap_command(data_dir: Path, code: str) -> list[str]:
         "--dev", "/dev",
         "--tmpfs", "/tmp",  # fresh and empty, gone after the run
         *(arg for root in roots for arg in ("--ro-bind", str(root), str(root))),
-        "--ro-bind", str(venv), str(venv),
+        "--ro-bind", sys.prefix, sys.prefix,
         "--tmpfs", "/sandbox",
         "--ro-bind", str(data), "/sandbox/data",
         "--bind", str(data / OUT_DIR), f"/sandbox/data/{OUT_DIR}",  # the only writable place
@@ -102,7 +103,7 @@ def _bwrap_command(data_dir: Path, code: str) -> list[str]:
         *(arg for name, value in _THREAD_CAPS.items() for arg in ("--setenv", name, value)),
         "--chdir", "/sandbox",
         "--",
-        str(python), "-I", "-c", code,
+        sys.executable, "-I", "-c", code,
     ]
 
 
@@ -114,12 +115,19 @@ def _sandbox_error(detail: str) -> str:
 
 
 def _snapshot(out_dir: Path) -> dict[str, tuple[float, int]]:
-    """Name -> (mtime, size) of every file in out/, to spot new and changed files."""
-    return {p.name: (p.stat().st_mtime, p.stat().st_size) for p in out_dir.iterdir() if p.is_file()}
+    """Relative path -> (mtime, size) of every file under out/, to spot new and changed files."""
+    files = {}
+    for p in out_dir.rglob("*"):
+        if p.is_file():
+            stat = p.stat()
+            files[str(p.relative_to(out_dir))] = (stat.st_mtime, stat.st_size)
+    return files
 
 
 def run_python(data_dir: Path, code: str, sandbox: str = "bwrap") -> str:
     """Run `code` with the data folder as its working directory. Returns what it printed and wrote."""
+    if not data_dir.is_dir():
+        raise ValueError(MISSING_DATA_HINT)  # run_tool_call turns this into an Error: line
     out_dir = data_dir / OUT_DIR
     if out_dir.is_symlink():  # a link would make the writable bind point somewhere else
         return f"Error: data/{OUT_DIR} is a symlink. Make it a real folder."
@@ -131,7 +139,7 @@ def run_python(data_dir: Path, code: str, sandbox: str = "bwrap") -> str:
         if sandbox == "bwrap":
             command = _bwrap_command(data_dir, code)
         elif sandbox == "none":
-            command = _plain_command(data_dir, code)
+            command = _plain_command(code)
         else:
             raise ValueError(f"unknown sandbox mode {sandbox!r}: use bwrap or none")
     except SandboxError as e:
@@ -151,24 +159,25 @@ def run_python(data_dir: Path, code: str, sandbox: str = "bwrap") -> str:
     except FileNotFoundError as e:  # bwrap is not installed
         return _sandbox_error(str(e))
     except subprocess.TimeoutExpired as e:
-        partial_out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        partial_out = (e.stdout or b"").decode(errors="replace")  # bytes even with text=True
         note = f"Error: the script ran longer than {TIMEOUT_SECONDS} seconds and was stopped."
-        return note + (f"\nOutput before that:\n{cap_output(partial_out, MAX_TOOL_OUTPUT // 2)}" if partial_out else "")
+        if partial_out:
+            note += f"\nOutput before that:\n{cap_output(partial_out, MAX_TOOL_OUTPUT // 2)}"
+        return note
 
     if sandbox == "bwrap" and code_ != 0 and stderr.startswith("bwrap:"):  # bwrap failed before Python ran
         return _sandbox_error(stderr.strip())
 
+    # An error line first, like every other tool, so the model sees the failure before the output.
+    parts = [f"Error: the script exited with code {code_}"] if code_ != 0 else []
     # Half the output budget each, so the whole result fits under the tool cap.
-    parts = []
     if stdout:
         parts.append(cap_output(stdout, MAX_TOOL_OUTPUT // 2).rstrip("\n"))
     if stderr:
         parts.append("[stderr]\n" + cap_output(stderr, MAX_TOOL_OUTPUT // 2).rstrip("\n"))
-    if code_ != 0:
-        parts.append(f"[exit code {code_}]")
     for name, stat in sorted(_snapshot(out_dir).items()):
         if before.get(name) != stat:
-            parts.append(f"[wrote {OUT_DIR}/{name} ({max(1, round(stat[1] / 1024))} KB)]")
+            parts.append(f"[wrote {OUT_DIR}/{name} ({size_kb(stat[1])} KB)]")
     if not parts:
         return "(no output)"
     return "\n".join(parts) + "\n"
@@ -180,7 +189,7 @@ def make_code_tools(data_dir: Path, sandbox: str) -> list[Tool]:
         return []
 
     def run(code: str) -> str:
-        # The model chooses only the code. The sandbox mode is fixed here.
+        # The sandbox mode is fixed here, so the model chooses only the code.
         return run_python(data_dir, code, sandbox)
 
     return [

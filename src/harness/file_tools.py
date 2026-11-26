@@ -57,12 +57,16 @@ def _files_below(data_dir: Path, path: str) -> list[Path]:
     return sorted(p for p in folder.rglob("*") if p.is_file() and p.resolve().is_relative_to(root))
 
 
+def size_kb(size: int) -> int:
+    """Whole kilobytes, at least 1, so a tiny file never shows as 0 KB."""
+    return max(1, round(size / 1024))
+
+
 def list_files(data_dir: Path, path: str = ".") -> str:
     root = data_dir.resolve()
     lines = []
     for file in _files_below(data_dir, path):
-        size_kb = max(1, round(file.stat().st_size / 1024))
-        lines.append(f"{file.relative_to(root)}  ({size_kb} KB)")
+        lines.append(f"{file.relative_to(root)}  ({size_kb(file.stat().st_size)} KB)")
     return "\n".join(lines) or "(no files)"
 
 

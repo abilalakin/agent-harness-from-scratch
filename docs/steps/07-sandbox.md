@@ -10,7 +10,7 @@ A script does that work in one step and prints one number. Step 7 gives the mode
 
 The model sends a script. The harness (`src/harness/code_tools.py`) runs it as a separate Python process and returns:
 
-- what the script printed, then `[stderr]` and the traceback if it crashed, then `[exit code N]` if it did not end cleanly;
+- an `Error: the script exited with code N` line first if it did not end cleanly, then what the script printed, then `[stderr]` and the traceback if it crashed;
 - one `[wrote out/name (3 KB)]` line for every file the script created or changed in `out/`.
 
 Three choices that shape how the model uses it:
